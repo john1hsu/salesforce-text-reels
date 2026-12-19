@@ -29,6 +29,9 @@
   footer { display:flex; justify-content:space-between; gap:12px; padding:0 20px 16px;
     padding-bottom:max(16px, env(safe-area-inset-bottom)); font-size:12px; color:var(--dim); }
   footer a { color:var(--dim); }
+  #wpm { font:inherit; color:var(--fg); background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.15);
+    border-radius:999px; padding:4px 12px; cursor:pointer; }
+  #wpm:hover { border-color:var(--accent); }
 </style>
 </head>
 <body>
@@ -43,13 +46,15 @@
 </main>
 <footer>
   <span id="count"></span>
-  <span>Tap or press Space for a new article</span>
+  <button id="wpm" title="Reading speed (or press the up and down arrow keys)"></button>
+  <span id="hint">Tap or Space: new article</span>
   <a id="src" target="_blank" rel="noopener">Source</a>
 </footer>
 <script>
 const REPO = "john1hsu/salesforce-knowledge-graph";
 const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
-const WPM = 230;          // reading speed used to time each piece
+const SPEEDS = [150, 200, 250, 300, 350, 400, 500];   // reading speeds the WPM button cycles through
+const DEFAULT_WPM = 250;
 const MIN_MS = 2500;      // shortest time a piece stays on screen
 const MAX_WORDS = 28;     // target size of one bite-sized piece
 
@@ -59,6 +64,21 @@ let index = [], titles = {}, pieces = [], pos = 0, timer = null, runId = 0;
 function store(key, val) {
   try { if (val === undefined) return JSON.parse(localStorage.getItem(key) || "null");
         localStorage.setItem(key, JSON.stringify(val)); } catch (e) { return null; }
+}
+
+let WPM = SPEEDS.includes(store("wpm")) ? store("wpm") : DEFAULT_WPM;
+function showWpm() { $("wpm").textContent = WPM + " wpm"; }
+function pieceMs(p) { return Math.max(MIN_MS, words(p.text) / WPM * 60000 + 900); }
+function setWpm(next) {
+  WPM = next; store("wpm", WPM); showWpm();
+  if (pos > 0 && pos <= pieces.length) {               // retime the piece on screen now
+    clearTimeout(timer); timer = setTimeout(show, pieceMs(pieces[pos - 1]));
+  }
+}
+function stepWpm(dir) {
+  const i = SPEEDS.indexOf(WPM);
+  const j = dir > 0 ? (i + 1) % SPEEDS.length : Math.max(0, i - 1);
+  setWpm(SPEEDS[dir > 0 && i === SPEEDS.length - 1 ? 0 : j]);
 }
 
 function pickArticle() {
@@ -158,7 +178,7 @@ function show() {
   }, 200);
   $("fill").style.width = ((pos + 1) / pieces.length * 100) + "%";
   $("count").textContent = `${pos + 1} / ${pieces.length}`;
-  const ms = Math.max(MIN_MS, words(p.text) / WPM * 60000 + 900);
+  const ms = pieceMs(p);
   pos++;
   timer = setTimeout(show, ms);
 }
@@ -201,10 +221,14 @@ async function init() {
   }
 }
 
-document.body.addEventListener("click", e => { if (!e.target.closest("a")) start(); });
+$("wpm").addEventListener("click", e => { e.stopPropagation(); stepWpm(1); });
+document.body.addEventListener("click", e => { if (!e.target.closest("a, button")) start(); });
 document.addEventListener("keydown", e => {
   if (e.code === "Space" || e.key === " ") { e.preventDefault(); start(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); const i = SPEEDS.indexOf(WPM); if (i < SPEEDS.length - 1) setWpm(SPEEDS[i + 1]); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); stepWpm(-1); }
 });
+showWpm();
 init();
 </script>
 </body>
