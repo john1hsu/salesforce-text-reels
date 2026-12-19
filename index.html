@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1020">
+<title>Salesforce Text Reels</title>
+<style>
+  :root { --bg:#0b1020; --fg:#eef2ff; --dim:#8b95b8; --accent:#4cc3ff; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-tap-highlight-color: transparent; user-select:none; -webkit-user-select:none; }
+  body { display:flex; flex-direction:column; overflow:hidden; cursor:pointer; }
+  #bar { height:4px; background:rgba(255,255,255,.08); }
+  #fill { height:100%; width:0; background:var(--accent); transition:width .4s linear; }
+  header { padding:16px 20px 0; padding-top:max(16px, env(safe-area-inset-top)); }
+  #domain { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--accent); }
+  #title { font-size:clamp(18px, 3.2vw, 26px); font-weight:700; margin-top:4px; line-height:1.25; }
+  main { flex:1; display:flex; flex-direction:column; justify-content:center;
+    padding:24px clamp(20px, 8vw, 120px); max-width:900px; width:100%; margin:0 auto; }
+  #section { font-size:14px; color:var(--dim); margin-bottom:14px; min-height:1.2em; }
+  #chunk { font-size:clamp(22px, 4.2vw, 36px); line-height:1.45; font-weight:500;
+    opacity:0; transform:translateY(8px); transition:opacity .35s ease, transform .35s ease; }
+  #chunk.show { opacity:1; transform:none; }
+  #chunk b { color:#fff; }
+  #chunk code { font-family:ui-monospace, Menlo, Consolas, monospace; font-size:.85em;
+    background:rgba(255,255,255,.08); padding:.05em .3em; border-radius:4px; }
+  footer { display:flex; justify-content:space-between; gap:12px; padding:0 20px 16px;
+    padding-bottom:max(16px, env(safe-area-inset-bottom)); font-size:12px; color:var(--dim); }
+  footer a { color:var(--dim); }
+</style>
+</head>
+<body>
+<div id="bar"><div id="fill"></div></div>
+<header>
+  <div id="domain"></div>
+  <div id="title">Loading…</div>
+</header>
+<main>
+  <div id="section"></div>
+  <div id="chunk"></div>
+</main>
+<footer>
+  <span id="count"></span>
+  <span>Tap or press Space for a new article</span>
+  <a id="src" target="_blank" rel="noopener">Source</a>
+</footer>
+<script>
+const REPO = "john1hsu/salesforce-knowledge-graph";
+const RAW = `https://raw.githubusercontent.com/${REPO}/main/`;
+const WPM = 230;          // reading speed used to time each piece
+const MIN_MS = 2500;      // shortest time a piece stays on screen
+const MAX_WORDS = 28;     // target size of one bite-sized piece
+
+const $ = id => document.getElementById(id);
+let index = [], titles = {}, pieces = [], pos = 0, timer = null, runId = 0;
+
+function store(key, val) {
+  try { if (val === undefined) return JSON.parse(localStorage.getItem(key) || "null");
+        localStorage.setItem(key, JSON.stringify(val)); } catch (e) { return null; }
+}
+
+function pickArticle() {
+  let seen = new Set(store("seen") || []);
+  let pool = index.filter(a => !seen.has(a.id));
+  if (!pool.length) { seen = new Set(); pool = index; }
+  const a = pool[Math.floor(Math.random() * pool.length)];
+  seen.add(a.id); store("seen", [...seen]);
+  return a;
+}
+
+function cleanInline(s) {
+  return s
+    .replace(/\[\^[^\]]+\]/g, "")                          // footnote markers
+    .replace(/`(kt:[\w-]+)`/g, (m, id) => titles[id] || prettyId(id))
+    .replace(/\bkt:[\w-]+/g, id => titles[id] || prettyId(id))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")                // links -> text
+    .replace(/\s+([.,;:])/g, "$1").replace(/\s{2,}/g, " ").trim();
+}
+function prettyId(id) { return id.slice(3).replace(/-/g, " "); }
+
+function splitSentences(text) {
+  // split after . ! ? only when a space and a capital, digit or quote follow (keeps "v1.0", "e.g. this")
+  return text.split(/(?<=[.!?]["')\]]?)\s+(?=["'(*•`]?[A-Z0-9])/).map(s => s.trim()).filter(Boolean);
+}
+// break a very long sentence at "; " ", " or " · " near the middle, so no piece is a wall of text
+function splitLong(s) {
+  if (words(s) <= MAX_WORDS * 1.6) return [s];
+  const mid = s.length / 2;
+  let best = -1;
+  for (const m of s.matchAll(/(; | · |: |, )/g)) {
+    const cut = m.index + m[0].length;
+    if (best < 0 || Math.abs(cut - mid) < Math.abs(best - mid)) best = cut;
+  }
+  if (best < 20 || best > s.length - 20) return [s];
+  return [...splitLong(s.slice(0, best).trim()), ...splitLong(s.slice(best).trim())];
+}
+function words(s) { return s.replace(/<[^>]+>|[*`]/g, "").split(/\s+/).filter(Boolean).length; }
+
+function toPieces(md) {
+  const body = md.replace(/^---[\s\S]*?\n---\s*\n/, "");
+  const out = []; let section = "";
+  for (const block of body.split(/\n\s*\n/)) {
+    let b = block.trim();
+    if (!b) continue;
+    const h = b.match(/^(#{1,6})\s+(.*)$/m);
+    if (h && b.split("\n").length === 1) {
+      if (h[1].length === 1) continue;                     // article title, already shown
+      section = cleanInline(h[2]);
+      if (/^(sources|connections|references)$/i.test(section)) break;
+      continue;
+    }
+    if (/^\[\^/.test(b)) continue;                         // footnote definitions
+    const lines = b.split("\n");
+    if (lines.every(l => /^\s*\|/.test(l))) {              // table: one piece per row
+      const cells = l => l.trim().replace(/^\||\|$/g, "").split("|").map(c => cleanInline(c.trim()));
+      const head = cells(lines[0]);
+      for (const row of lines.slice(1)) {
+        if (/^\s*\|?\s*:?-{2,}/.test(row)) continue;
+        const text = cells(row).map((c, i) => i === 0 ? `**${c}**` : `${head[i] ? head[i] + ": " : ""}${c}`).join(" · ");
+        for (const t of splitLong(text)) out.push({ section, text: t });
+      }
+      continue;
+    }
+    const isList = lines.every(l => /^\s*([-*]|\d+\.)\s+|^\s{2,}\S/.test(l));
+    const items = isList
+      ? lines.join("\n").split(/\n(?=\s*(?:[-*]|\d+\.)\s+)/).map(l => "• " + l.replace(/^\s*(?:[-*]|\d+\.)\s+/, "").replace(/\s*\n\s*/g, " "))
+      : [lines.join(" ")];
+    for (const item of items) {
+      let buf = "";
+      for (const s of splitSentences(cleanInline(item)).flatMap(splitLong)) {
+        if (buf && words(buf + " " + s) > MAX_WORDS) { out.push({ section, text: buf }); buf = s; }
+        else buf = buf ? buf + " " + s : s;
+      }
+      if (buf) out.push({ section, text: buf });
+    }
+  }
+  return out;
+}
+
+function toHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*([^*]+)\*/g, "<i>$1</i>");
+}
+
+function show() {
+  clearTimeout(timer);
+  if (pos >= pieces.length) { start(); return; }           // finished: next article
+  const p = pieces[pos], el = $("chunk");
+  el.classList.remove("show");
+  setTimeout(() => {
+    $("section").textContent = p.section;
+    el.innerHTML = toHtml(p.text);
+    el.classList.add("show");
+  }, 200);
+  $("fill").style.width = ((pos + 1) / pieces.length * 100) + "%";
+  $("count").textContent = `${pos + 1} / ${pieces.length}`;
+  const ms = Math.max(MIN_MS, words(p.text) / WPM * 60000 + 900);
+  pos++;
+  timer = setTimeout(show, ms);
+}
+
+async function start() {
+  clearTimeout(timer);
+  const my = ++runId;
+  const a = pickArticle();
+  $("title").textContent = a.title;
+  $("domain").textContent = (a.domain || "").replace(/-/g, " ");
+  $("src").href = `https://github.com/${REPO}/blob/main/${a.file}`;
+  $("section").textContent = ""; $("chunk").classList.remove("show");
+  $("fill").style.width = "0";
+  try {
+    const res = await fetch(RAW + a.file, { cache: "no-cache" });
+    if (!res.ok) throw new Error(res.status);
+    const md = await res.text();
+    if (my !== runId) return;                              // a newer tap won
+    pieces = toPieces(md); pos = 0;
+    if (!pieces.length) return start();
+    show();
+  } catch (e) {
+    if (my !== runId) return;
+    $("chunk").textContent = "Couldn't load that article. Trying another…";
+    $("chunk").classList.add("show");
+    timer = setTimeout(start, 2500);
+  }
+}
+
+async function init() {
+  try {
+    const res = await fetch(RAW + "graph/index.json", { cache: "no-cache" });
+    index = (await res.json()).filter(a => a.file);
+    index.forEach(a => titles[a.id] = a.title);
+    start();
+  } catch (e) {
+    $("title").textContent = "Couldn't reach the knowledge graph.";
+    $("chunk").textContent = "Check your connection and reload the page.";
+    $("chunk").classList.add("show");
+  }
+}
+
+document.body.addEventListener("click", e => { if (!e.target.closest("a")) start(); });
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" || e.key === " ") { e.preventDefault(); start(); }
+});
+init();
+</script>
+</body>
+</html>
